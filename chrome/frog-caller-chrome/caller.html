@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Speaking Frog · Caller</title><link rel="stylesheet" href="caller.css"></head>
+<body>
+<header><img src="frog.png" alt=""><div><h1>Speaking Frog</h1><span>CALLER · 2.0.9.11</span></div><strong id="phase">Ready</strong></header>
+<main>
+<section class="live">
+<div class="row"><b id="chat">Checking ChatGPT…</b><span id="time">00:00</span></div>
+<meter id="level" min="0" max="1" value="0" aria-label="Audio activity"></meter>
+<p id="status" role="status">Open an existing ChatGPT conversation.</p>
+<div class="row log"><button class="link" id="history">Transcripts</button><span id="logStatus">Text saved locally during calls</span></div>
+</section>
+<section id="setup">
+<div class="row"><h2>Call setup</h2><button id="devices" class="link">Allow audio</button></div>
+<div class="destination"><span>Set the meeting microphone to</span><b id="mic-note">CABLE Output</b></div>
+<div id="pairing">
+<button id="connect">Connect Begun</button>
+<p id="meeting-name" class="hint" aria-live="polite">The local helper starts with Frog. Click Connect Begun here first.</p>
+<p class="hint">Begun profile address<br><button type="button" class="link" id="copy-address" title="Copy Begun profile address"><u id="address">http://127.0.0.1:48937</u> <span id="copy-result" role="status">Copy</span></button></p>
+<details id="pair-option"><summary>Same profile only</summary>
+<button id="pick-tab">Choose a tab in this profile</button>
+</details>
+</div>
+<details id="advanced">
+<summary>Advanced settings</summary>
+<label>Listen to<select id="input"><option value="direct">Connected meeting tab</option></select></label>
+<p class="hint" id="source-note">Select the meeting under Chrome Tab and turn on tab audio.</p>
+<button class="link" id="check-input">Test system audio with a quiet tone</button>
+<label>Speak through<select id="output"><option value="">Allow audio to find outputs</option></select></label>
+<label class="check"><input type="checkbox" id="monitor" checked>Also hear replies on default speakers or headphones</label>
+<label>Send after silence<select id="delay"><option value="3">3 seconds</option><option value="4">4 seconds</option><option value="5">5 seconds</option></select></label>
+<div class="row"><label>Language<select id="language"><option value="en-US">English (US)</option><option value="en-GB">English (UK)</option><option value="en-IN">English (India)</option><option value="en-AU">English (AU)</option><option value="es-ES">Spanish</option><option value="fr-FR">French</option><option value="de-DE">German</option><option value="zh-CN">Mandarin</option></select></label>
+<button id="test">Test output</button></div>
+<button class="link" id="preview" disabled>Checking latest reply…</button>
+<button class="link" id="loop" disabled>Test conversation · muted</button>
+</details>
+</section>
+<section id="turns" hidden><h2>Last exchange</h2>
+<small>CALLER</small><p id="heard"></p><small>CHATGPT</small><p id="reply"></p></section>
+<footer>
+<button id="toggle" disabled>Start listening</button>
+<button id="release" hidden>End sharing</button>
+<p class="hint">Start sends recognized speech to this chat and plays replies automatically. Chrome may process audio online. Use with consent.</p>
+</footer></main>
+<dialog id="historyDialog" aria-labelledby="historyTitle">
+<div class="row"><h2 id="historyTitle">Call transcripts</h2><button id="closeHistory" class="link">Close</button></div>
+<select id="sessions" aria-label="Saved calls"></select>
+<button class="link" id="renameCall">Edit job title</button>
+<pre id="captions" tabindex="0"></pre>
+<div class="row"><button id="exportText">Save TXT</button><button id="exportJson">Save JSON</button><button class="link" id="deleteCall">Delete</button></div>
+<p class="hint">Stored in this Chrome profile until deleted or extension data is cleared. Export to keep a backup. Only recognized speech and generated replies are saved. Listening pauses during replies. No audio is stored.</p>
+</dialog>
+<script type="module" src="copy-address.js"></script>
+<script type="module" src="caller.js"></script></body></html>

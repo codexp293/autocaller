@@ -1,0 +1,15 @@
+Speaking Frog | Separate Chrome profiles
+
+1. Load or reload Frog only in the ChatGPT profile. Keep the original
+   registered extension folder. Use one saved conversation for the call.
+2. Click Frog in ChatGPT. The local helper starts automatically.
+3. In the ChatGPT panel click Connect Begun.
+4. In the Begun profile open http://127.0.0.1:48937 in another tab.
+   Click Share meeting tab. Choose the actual meeting
+   under Chrome Tab, enable tab audio and click Share. Leave this page open.
+5. Use headphones. Set the meeting microphone to CABLE Output.
+   Frog runs one call at a time.
+6. Test privately with consent. Click Start listening in the ChatGPT panel.
+   The page cannot verify the selected site. Stop sharing before navigating
+   to another page. Reconnect after stopping. Close Chrome to stop the helper. Chrome may process speech online and Frog saves captions in
+   the ChatGPT profile. No meeting extension or system audio is required.

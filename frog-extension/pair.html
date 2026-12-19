@@ -1,0 +1,8 @@
+﻿<!doctype html><meta charset="utf-8"><title>Speaking Frog</title>
+<style>body{width:270px;font:14px/1.5 system-ui;padding:14px;background:#172422;color:white}input,button{box-sizing:border-box;width:100%;padding:10px;border-radius:8px;border:none;margin:5px 0}button{background:#8fe4bb;color:#142321;font-weight:bold;cursor:pointer}</style>
+<h2>Speaking Frog</h2>
+<p>Open your existing Instant conversation. Pairing sends new caller questions here and automatically speaks the replies. Keep this tab dedicated to the call.</p>
+<form><input required pattern="[0-9]{8}" maxlength="8" placeholder="8-digit code from Speaking Frog" aria-label="Pairing code" autofocus><button>Pair this conversation</button></form>
+<button type="button" id="check">Check message box</button>
+<p id="status" role="status">Version 1.1 · Reload this tab to disconnect.</p>
+<script src="pair.js"></script>

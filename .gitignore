@@ -1,0 +1,25 @@
+node_modules/
+*.log
+helper.pid
+*.dpapi
+
+# Test builds of the Windows audio host (chrome/.local/)
+.local/
+
+# Desktop app build output
+/*.exe
+/desktop/*.exe
+desktop/sea-prep.blob
+desktop/sea-config.json
+desktop/ethos-manifest.json
+
+# Chrome release packaging
+/dist/
+/chrome/prerequisites/
+
+# An installed copy of the Chrome package. Chrome derives the extension ID from
+# its folder path, so a live installation must stay where it was extracted.
+/Speaking-Frog-*/
+
+# Third-party binaries: the Whisper speech-to-text program and model (242 MB)
+/vendor/

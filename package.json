@@ -1,0 +1,16 @@
+{
+  "name": "frogvoice",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Windows desktop voice assistant.",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "node --test tests/",
+    "desktop": "node desktop/build-exe.js",
+    "build:audio": "node chrome/windows-audio/install.cjs --build",
+    "package:chrome": "node scripts/package-chrome.mjs"
+  }
+}

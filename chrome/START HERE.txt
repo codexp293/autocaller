@@ -1,0 +1,59 @@
+Speaking Frog 2.0.9.11 for Windows x64
+
+Run Install Speaking Frog.bat once before loading the extension.
+Clicking Frog starts the local helper automatically. For meetings in
+separate profiles, follow Separate profiles.txt after step 4. Install
+Frog only in the ChatGPT profile for that setup. No sign-in task is added.
+
+1. Extract the complete ZIP into a permanent folder. If upgrading, close Frog
+   after your call and use the same folder as before to retain local history.
+   Keep the folder on a local drive.
+
+2. Double-click Install Speaking Frog.bat as your usual Windows user.
+   If Node.js 22 or newer is missing, complete the included Node.js 24 LTS
+   wizard with the default folder. Windows may ask for administrator approval.
+   No separate npm packages are needed. The batch file installs and verifies
+   the Chrome audio helper for this user. Keep the folder in place.
+
+3. If VB-CABLE is active, skip this step. If disabled, enable it in Windows
+   Sound settings. Only if missing, extract the separate original archive
+   VBCABLE_Driver_Pack46.zip into its own folder. Right-click the extracted
+   VBCABLE_Setup_x64.exe, run as administrator, choose Install Driver and
+   restart Windows. Leave your headphones as the default output.
+
+4. Open chrome://extensions in Chrome 135 or newer in your ChatGPT profile.
+   If Frog is installed, click Reload. Otherwise enable Developer mode, click
+   Load unpacked and select the frog-caller-chrome folder. Approve ChatGPT
+   access. Refresh ChatGPT and click the frog in an existing conversation.
+   If you move this folder, run setup again and load the new extension folder.
+
+5. Use regular Chrome windows with the extension toolbar. Frog runs one
+   call at a time: one ChatGPT chat linked to one Begun meeting. Use a
+   separate Chrome profile for the Begun meeting and pin Frog in both.
+
+6. Use only with participants' consent.
+   In ChatGPT click Frog, allow audio if prompted and click Connect Begun.
+   Leave the panel open.
+   In the Begun profile, open the meeting in a normal tab. Click Frog and
+   click Connect to ChatGPT.
+   Set the Begun microphone to CABLE Output and its speaker to headphones.
+
+   Keep both panels open. Verify the connected meeting in ChatGPT.
+   This mode sends the tab title, host, captions and sound levels to the
+   chat panel via the local helper. Chrome may process speech online.
+   Transcripts are stored in the ChatGPT extension profile.
+
+7. Before joining, test in a private lobby. In the ChatGPT panel open
+   Advanced settings and click Test output. Only the Begun microphone meter
+   should move. Then click Start listening. Reconnect after navigation.
+   Stop call ends capture and leaves the meeting open.
+   Keep Windows and meeting playback on physical headphones. Do not send
+   other applications to VB-CABLE.
+
+Windows .NET Framework 4.x and Google Chrome are required. Install Chrome
+from https://www.google.com/chrome/ if missing. No paid API key is required.
+Use automatic transcription and synthetic speech with consent.
+
+Node.js Windows installer from https://nodejs.org/dist/v24.24.0/
+VB-CABLE from https://www.vb-cable.com/ is donationware. Contributions are
+welcome. The separate original driver ZIP includes the publisher's terms.

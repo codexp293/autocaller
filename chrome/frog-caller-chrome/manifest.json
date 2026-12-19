@@ -1,0 +1,12 @@
+{
+  "manifest_version": 3,
+  "name": "Speaking Frog • Standalone Caller",
+  "description": "Listen to a meeting tab and send replies through VB-CABLE or Voicemeeter Banana B1 or B2.",
+  "version": "2.0.9.11",
+  "host_permissions": ["https://chatgpt.com/*"],
+  "minimum_chrome_version": "135",
+  "permissions": ["activeTab", "scripting", "tabCapture", "nativeMessaging"],
+  "icons": { "128": "frog.png" },
+  "action": { "default_title": "Speaking Frog · Open chat or connect meeting" },
+  "background": { "service_worker": "launch.js" }
+}
