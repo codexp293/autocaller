@@ -3,7 +3,8 @@ Speaking Frog | Separate Chrome profiles
 1. Load or reload Frog only in the ChatGPT profile. Keep the original
    registered extension folder. Use one saved conversation for the call.
 2. Click Frog in ChatGPT. The local helper starts automatically.
-3. In the ChatGPT panel click Connect Begun.
+3. In the ChatGPT panel set Listen to to Connected meeting tab and click
+   Connect Begun.
 4. In the Begun profile open http://127.0.0.1:48937 in another tab.
    Click Share meeting tab. Choose the actual meeting
    under Chrome Tab, enable tab audio and click Share. Leave this page open.

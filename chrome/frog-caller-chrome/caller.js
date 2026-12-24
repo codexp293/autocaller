@@ -1,7 +1,8 @@
 import {connectProfiles,disconnectPort} from "./bridge.js";
-import {NativeAudio} from "./native-audio.js";
-import {cableOutputs, preferredCable, cableProblem, routeError, transcript, playbackState} from "./logic.js";
+import {NativeAudio,ComputerAudio} from "./native-audio.js";
+import {cableOutputs, preferredCable, cableProblem, routeError, transcript, playbackState, ownMic} from "./logic.js";
 import {setupHistory} from "./history.js";
+import {keepTurn,addNotice,clearTurns} from "./turns.js";
 const $ = id => document.getElementById(id);
 const captions=setupHistory($);
 const params = new URLSearchParams(location.search);
@@ -13,9 +14,11 @@ let shared, checking=false, probeStream, replyReady=false;
 let bridge;
 let saved = JSON.parse(localStorage.getItem("routing:"+path) || localStorage.getItem("routing") || "{}");
 let paired=null;
+// The conversation stays on screen after a call. A call that failed continues it.
+let review=false, resumed=false;
 const audioControls = ["devices","input","output","language","monitor","delay","test","connect"];
-// Every new panel starts with direct tab capture. Older screen shares require an explicit choice.
-saved.input="direct";
+// Every new panel starts by listening to the whole computer. Other sources require an explicit choice.
+saved.input="computer";
 function status(phase, note, error=false) {
   $("phase").textContent = phase;
   $("status").textContent = note;
@@ -31,10 +34,13 @@ function controls(active) {
   $("check-input").hidden = $("input").value !== "share" || !!shared;
   const direct=$("input").value==="direct";
   $("source-note").hidden=!!shared || direct;
-  $("source-note").textContent=$("input").value==="meeting"?
-    "Choose only this meeting under Chrome Tab. Turn on tab audio. Use a separate Chrome profile for each call.":
-    "System audio captures everything Windows plays. Prefer Connected meeting tab.";
-  document.title="Speaking Frog - "+$("chat").textContent;
+  $("source-note").textContent=$("input").value==="computer"?
+    "Hears everything playing on this computer, including virtual machines. Close music and videos first.":
+    $("input").value==="meeting"?
+    "Choose only this meeting under Chrome Tab. Turn on tab audio. Use a separate Chrome profile for the meeting.":
+    $("input").value==="share"?"Choose Entire Screen and turn on system audio. All computer audio does the same without sharing.":
+    "Listens to this device only.";
+  setTitle();
   $("devices").classList?.toggle("attention",!devicesAllowed);
   $("pairing").hidden=!direct;
   $("pick-tab").disabled=active || checking || !ready || !devicesAllowed || !$("output").value || !!bridge || !!paired;
@@ -49,12 +55,43 @@ function controls(active) {
   $("release").hidden = !shared;
   $("toggle").textContent = call?.preview ? "Stop muted test" : shared ? (active ? "Pause listening" : shared.started ? "Resume listening" : "Start listening") : (active ? "Stop call" : paired?.paused?"Resume listening":"Start listening");
   $("toggle").disabled = checking || (!active && (!ready || !devicesAllowed || !$("output").value || (direct && !paired)));
-  $("setup").hidden = active;
-  $("turns").hidden = !active;
+  $("setup").hidden = active || review;
+  $("turns").hidden = !active && !review;
+  $("show-setup").hidden = active || !$("past").childElementCount;
+  $("show-setup").textContent = review ? "Settings" : "Conversation";
+  $("send-now").hidden = !active || !!call?.preview;
+  $("send-now").disabled = !unsent(call);
+  document.body.classList.toggle("me",$("speaker").value==="me" && !call?.preview);
+  $("reply-label").textContent = $("speaker").value==="me" ? "Say this" : "Answer";
+}
+$("show-setup").onclick=()=>{ review=!review; controls(false); };
+let titleCode="", topSet=false;
+function setTitle() { document.title=(titleCode && "["+titleCode+"] ")+"Speaking Frog - "+$("chat").textContent; }
+// The Windows helper finds this window by a one-time code in its title.
+async function keepOnTop() {
+  if (!NativeAudio.pin || titleCode) return;
+  const on=$("top").checked;
+  titleCode=crypto.randomUUID().slice(0,8);
+  setTitle();
+  let note="";
+  try {
+    if (!await NativeAudio.pin(titleCode,on)) note="Windows could not change this window. Switch Always on top off and on again.";
+  } catch(e) {
+    note=/unexpected audio command/i.test(e.message)?"To keep Frog on top, run Install Speaking Frog.bat from this package once.":e.message;
+  }
+  titleCode="";
+  setTitle();
+  $("top-note").textContent=note;
+  $("top-note").hidden=!note;
+  if (on!==$("top").checked) keepOnTop();
+}
+// Everything heard since the last question, including words Chrome has not finalized yet.
+function unsent(c) {
+  return c?.mode==="listen" ? [c.sendText,c.pendingText].filter(Boolean).join(" ") : "";
 }
 function save() {
   saved = {input:$("input").value,output:$("output").value || saved.output,
-    outputLabel:outputs.find(d=>d.deviceId===$("output").value)?.label || saved.outputLabel,language:$("language").value,monitor:$("monitor").checked,delay:Number($("delay").value),delayVersion:1};
+    outputLabel:outputs.find(d=>d.deviceId===$("output").value)?.label || saved.outputLabel,language:$("language").value,monitor:$("monitor").checked,speaker:$("speaker").value,top:$("top").checked,delay:Number($("delay").value),delayVersion:1};
   localStorage.setItem("routing:"+path,JSON.stringify(saved));
   // check.js tests the most recently chosen output.
   localStorage.setItem("routing",JSON.stringify(saved));
@@ -66,6 +103,7 @@ function errorText(e, stage) {
       input:"Chrome could not open the listening device. Allow microphone access and refresh devices.",
       direct:"Click the frog on the meeting tab again to grant tab audio access.",
       output:"Windows could not open the selected output. Refresh devices and test output.",
+      microphone:"Chrome could not open your microphone. Allow microphone access, or let Frog speak.",
       chat:"Chrome could not capture ChatGPT playback. Close the caller and reopen it from the ChatGPT tab using the frog icon.",
       monitor:"Headphone playback was blocked. Turn off monitoring and try again.",
       recognition:"Chrome speech recognition could not start. Check microphone access and language."
@@ -176,9 +214,9 @@ async function devices(ask) {
   outputs = list.filter(d=>d.kind==="audiooutput" && d.label && d.deviceId);
   const choices = cableOutputs(outputs);
   devicesAllowed = outputs.some(d=>!["default","communications"].includes(d.deviceId));
-  $("input").replaceChildren(new Option("Connected meeting tab","direct"),new Option("Chrome sharing dialog · tab","meeting"),new Option("System audio","share"),...inputs.map(d=>new Option(d.label,d.deviceId)));
+  $("input").replaceChildren(new Option("All computer audio","computer"),new Option("Connected meeting tab","direct"),new Option("Chrome sharing dialog · tab","meeting"),new Option("Chrome sharing dialog · screen","share"),...inputs.map(d=>new Option(d.label,d.deviceId)));
   $("output").replaceChildren(new Option(devicesAllowed ? "Choose an output" : "Allow audio to find outputs",""), ...choices.map(d=>new Option(d.label,d.deviceId)));
-  $("input").value = ["share","meeting"].includes(saved.input) || inputs.some(d=>d.deviceId===saved.input) ? saved.input : "direct";
+  $("input").value = ["direct","share","meeting"].includes(saved.input) || inputs.some(d=>d.deviceId===saved.input) ? saved.input : "computer";
   $("output").value = preferredCable(choices,saved)?.deviceId || "";
   if ($("output").value && !saved.outputLabel && ready) save();
   $("devices").textContent = devicesAllowed ? "Refresh devices" : "Allow audio";
@@ -203,7 +241,8 @@ function guide() {
   if (!$("output").value) return status("Audio","Frog needs VB-CABLE. Enable it in Windows and refresh devices.",true);
   const direct=$("input").value==="direct";
   status(paired && direct?"Connected":"Ready",shared?"Sharing paused. Resume or end sharing.":
-    !direct?"Advanced listening source selected. Check it before starting.":
+    $("input").value==="computer"?"Click Start listening. Frog hears everything playing on this computer.":
+    !direct?"Another listening source is selected. Check it before starting.":
     !paired?"Click Connect Begun.":
     "Check the meeting microphone below, then click Start listening.");
   warnIfBusy();
@@ -235,8 +274,7 @@ function remoteEvent(event,msg) {
     c.sendText=msg.final;
     c.pendingText=msg.pending;
     c.lastSpeech=Date.now();
-    $("heard").textContent=[msg.final,msg.pending].filter(Boolean).join(" ");
-    captions.heard($("heard").textContent);
+    hear(c,[msg.final,msg.pending].filter(Boolean).join(" "));
   }
 }
 $("connect").onclick=()=>{
@@ -273,7 +311,7 @@ function monitorDevice(sink) {
 }
 function dropMonitor(c) {
   c.monitor=null;
-  if (call===c && c.mode==="speak") status("Speaking", "Windows → "+c.sink.label+" · Monitor disconnected");
+  if (call===c && c.mode==="speak") status("Speaking", "Playing in the meeting"+". Headphones disconnected.");
 }
 function setPlayback(c,enabled) {
   const gain=enabled && !c.preview ? 1 : 0;
@@ -286,9 +324,12 @@ async function openOutput(owner,sink,device) {
   return owner.audio.open(sink,device);
 }
 $("language").value = saved.language || "en-US";
-// Earlier versions forced monitoring off for screen shares. Migrate that setting once.
-$("monitor").checked = saved.delay == null && (!saved.input || saved.input==="share") ? true : !!saved.monitor;
+// On until the user turns it off. Settings without a delay come from versions that forced it off.
+$("monitor").checked = saved.delay == null || !!saved.monitor;
 $("delay").value = String(saved.delayVersion===1 && [3,4,5].includes(saved.delay) ? saved.delay : 3);
+$("speaker").value = saved.speaker==="me" ? "me" : "frog";
+$("top").checked = saved.top !== false;
+$("top").onchange=()=>{ save(); keepOnTop(); };
 for (const id of ["input","output","language","monitor","delay"]) $(id).onchange=()=>{
   save();controls(false);
   if (id==="input" || id==="output") guide();
@@ -313,6 +354,14 @@ $("test").onclick = async () => {
 function end(reason="Call stopped.",failed=false,keepShare=false) {
   const c=call;
   call=null;
+  if (c?.preview) clearTurns($);
+  else if (c) {
+    if (c.mode==="wait") $("reply").textContent="";
+    keepTurn($);
+    // A call that never started needs its settings, not the conversation.
+    review=c.mode!=="setup" && !!$("past").childElementCount;
+    resumed=failed || keepShare;
+  }
   // Closing the local page produces another disconnect event. Keep the
   // pairing idle on recoverable errors so that event cannot hide the cause.
   if (c?.remote && c.remote===bridge && paired?.remote) {
@@ -341,7 +390,9 @@ function end(reason="Call stopped.",failed=false,keepShare=false) {
     clearInterval(c.tick); clearTimeout(c.retry);
     c.rec?.abort();
     if (c.gate) setPlayback(c,false);
+    if (c.mic) closeMic(c);
     c.audio?.close();
+    c.capture?.close();
     if(c.meetingPlayer){ c.meetingPlayer.pause(); c.meetingPlayer.srcObject=null; }
     release(c.meetingSource);
     try { port?.postMessage({type:"stop"}); } catch {}
@@ -351,6 +402,11 @@ function end(reason="Call stopped.",failed=false,keepShare=false) {
     c.ctx.close().catch(()=>{});
   }
   $("level").value=0;
+  // Without its meeting tab the next call needs the settings first.
+  if ($("input").value==="direct" && !paired) {
+    review=false;
+    if (!failed) reason+=" Connect the meeting tab again for a new call.";
+  }
   controls(false);
   status(shared || failed?"Paused":"Ready",reason,failed);
 }
@@ -359,6 +415,53 @@ function post(message) {
   if (!port) throw Error("ChatGPT disconnected. Close the caller and open it again from ChatGPT.");
   port.postMessage(message);
 }
+// Sends the user's real microphone to the meeting through the same cable Frog speaks into.
+async function openMic(c) {
+  if (c.mic) return;
+  const device=ownMic(await navigator.mediaDevices.enumerateDevices());
+  if (!device) throw Error("No real microphone found. Connect one, or let Frog speak.");
+  const stream=await navigator.mediaDevices.getUserMedia({audio:{deviceId:{exact:device.deviceId},echoCancellation:true}});
+  if (call!==c || c.mic || $("speaker").value!=="me") return release(stream);
+  c.mic=stream;
+  stream.getAudioTracks()[0].addEventListener("ended",()=>{
+    if (c.mic===stream) fail(c,Error("Your microphone was disconnected."));
+  });
+  c.micNode=c.ctx.createMediaStreamSource(stream);
+  c.micNode.connect(c.out);
+  c.audio.solo=true;
+  c.audio.start();
+}
+function closeMic(c) {
+  const stream=c.mic;
+  if (!stream) return;
+  c.mic=null;
+  c.micNode.disconnect();
+  release(stream);
+  c.audio.solo=false;
+  c.audio.pause();
+}
+$("speaker").onchange=async()=>{
+  save(); controls(!!call);
+  const c=call;
+  // While an answer drains, the microphone opens as soon as it has finished.
+  if (!c || c.preview || c.mode==="setup" || c.mode==="drain") return;
+  try {
+    if ($("speaker").value!=="me") return closeMic(c);
+    if (c.mode==="speak") {
+      // Taking over in the middle of an answer stops Read aloud.
+      c.skipped=0;
+      setPlayback(c,false);
+      c.audio.pause();
+      post({type:"done",turn:c.turn});
+      hearAgain(c);
+    }
+    await openMic(c);
+  } catch(e) { c.stage="microphone"; fail(c,e); }
+};
+function hearAgain(c) {
+  if (c.track) c.track.enabled=true;
+  listen(c);
+}
 function listen(c) {
   if (call!==c) return;
   c.stage="recognition";
@@ -366,15 +469,43 @@ function listen(c) {
   c.question="";
   c.pendingText="";
   c.sendText="";
-  c.lastSpeech=0;
+  c.lastSpeech=c.lastWords=0;
   c.quietSeconds=null;
-  status("Listening","Waiting for "+saved.delay+" seconds of silence before sending.");
+  status("Listening","Waiting for someone to speak.");
   if (c.remote) {
     c.updated=Date.now();
     c.level=0;
     c.token=crypto.randomUUID();
     c.remote.send({type:"listen",token:c.token,lang:$("language").value});
   } else recognize(c);
+}
+// New words after an answer start the next question. Until then the last answer stays in place.
+function hear(c,text) {
+  if (c.answered) {
+    if (!text.trim()) return;
+    keepTurn($);
+    c.answered=false;
+  }
+  $("heard").textContent=text;
+  captions.heard(text);
+  c.lastWords=Date.now();
+}
+// One reply that failed does not end the call. The question and the reason stay in the conversation.
+function skipTurn(c,reason,reply="") {
+  c.skipped=(c.skipped || 0)+1;
+  if (c.preview || c.remote || c.skipped>1) return false;
+  try {
+    if (c.mode==="speak") {
+      setPlayback(c,false);
+      c.audio.pause();
+    } else $("reply").textContent=reply;
+    post({type:"done",turn:c.turn});
+    keepTurn($);
+    addNotice($,reason+" Frog is listening again.");
+    c.answered=false;
+    hearAgain(c);
+  } catch(e) { fail(c,e); }
+  return true;
 }
 function recognize(c) {
   if (call!==c || c.mode!=="listen") return;
@@ -388,11 +519,11 @@ function recognize(c) {
     if (!same()) return;
     c.failures=0;
     ({final,pending}=transcript(event.results));
-    $("heard").textContent=[c.question,final,pending].filter(Boolean).join(" ");
-    captions.heard($("heard").textContent);
+    hear(c,[c.question,final,pending].filter(Boolean).join(" "));
     c.lastSpeech=Date.now();
     c.pendingText=pending;
     c.sendText=[c.question,final].filter(Boolean).join(" ");
+    $("send-now").disabled=!unsent(c);
   };
   rec.onerror = e=>{
     if (!same() || e.error==="no-speech") return;
@@ -401,7 +532,8 @@ function recognize(c) {
   };
   rec.onend=()=>{
     if (!same()) return;
-    c.question=[c.question,final].filter(Boolean).join(" ");
+    // Words that Chrome never finalized were still spoken.
+    c.question=[c.question,final,pending].filter(Boolean).join(" ");
     c.sendText=c.question;
     c.pendingText="";
     c.rec=null;
@@ -412,6 +544,7 @@ function recognize(c) {
 function submit(c,text) {
   if (!text || call!==c || c.mode!=="listen") return;
   c.mode="wait"; c.turn++; c.sent=Date.now();
+  $("send-now").disabled=true;
   captions.heard(text,true);
   clearTimeout(c.retry);
   c.rec?.abort();
@@ -420,8 +553,10 @@ function submit(c,text) {
   $("heard").textContent=text;
   $("reply").textContent="Waiting for ChatGPT…";
   status("Thinking","Question sent to the selected conversation.");
-  try {post({type:"question",turn:c.turn,question:text});} catch(e){fail(c,e);}
+  c.silent=$("speaker").value==="me";
+  try {post({type:"question",turn:c.turn,question:text,silent:c.silent});} catch(e){fail(c,e);}
 }
+$("send-now").onclick=()=>{ if (call) submit(call,unsent(call)); };
 function meter(analyser,buffer) {
   analyser.getFloatTimeDomainData(buffer);
   let sum=0;
@@ -438,18 +573,20 @@ function tick(c) {
   if (c.remote && c.mode==="listen" && now-c.updated>15000) throw Error("Begun stopped responding. Reconnect the meeting.");
   const rms = c.mode==="speak" ? meter(c.out,c.buffer) : c.mode==="listen" ? (c.remote?c.level:meter(c.input,c.buffer)) : 0;
   $("level").value=Math.min(1,rms*9);
+  $("send-now").disabled=!unsent(c);
   if (c.mode==="listen") {
     if (c.remote && now-c.updated>1500) return;
     // A new phrase can be audible before Chrome reports any new words.
     const threshold=Math.max(.006,(c.floor || 0)*3);
-    if (rms>threshold) c.lastSpeech=now;
+    // Constant noise without any words must not hold the question back.
+    if (rms>threshold && now-c.lastWords<6000) c.lastSpeech=now;
     else c.floor=(c.floor || 0)*.95+rms*.05;
     const remaining=c.sendText && !c.pendingText ? saved.delay*1000-(now-c.lastSpeech) : null;
     if (remaining!==null && remaining<=0) { submit(c,c.sendText); return; }
-    const seconds=remaining===null?null:Math.ceil(remaining/1000);
+    const seconds=remaining===null?(c.pendingText?"words":null):Math.ceil(remaining/1000);
     if (seconds!==c.quietSeconds) {
       c.quietSeconds=seconds;
-      status("Listening",seconds===null?"Listening for more speech…":"Sending in "+seconds+"s if silence continues.");
+      status("Listening",seconds===null?"Waiting for someone to speak.":seconds==="words"?"Hearing a question…":"Sending in "+seconds+"s if silence continues.");
     }
   }
   if (c.mode!=="speak") return;
@@ -459,9 +596,13 @@ function tick(c) {
     status("Waiting for audio","No sound from Read aloud yet. Bring this call’s ChatGPT tab to the front.");
   } else if (c.playback.warned && c.playback.lastSound) {
     c.playback.warned=false;
-    status("Speaking","Windows → "+c.sink.label);
+    status("Speaking","Playing in the meeting.");
   }
-  if (result==="silent") throw Error("Read aloud produced no audio. Check playback on the ChatGPT tab.");
+  if (result==="silent") {
+    const reason="Read aloud produced no audio. Check playback on the ChatGPT tab.";
+    if (skipTurn(c,reason)) return;
+    throw Error(reason);
+  }
   if (result==="timeout") throw Error("Playback exceeded five minutes. Check ChatGPT.");
   if (result==="ended") {
     setPlayback(c,false);
@@ -481,8 +622,9 @@ function tick(c) {
     c.audio.finishTurn(()=>{
       if (call!==c) return;
       captions.played();
-      if (c.track) c.track.enabled=true;
-      listen(c);
+      c.skipped=0;
+      hearAgain(c);
+      if ($("speaker").value==="me") openMic(c).catch(e=>{ c.stage="microphone"; fail(c,e); });
     });
   }
 }
@@ -496,6 +638,7 @@ function onMessage(msg) {
   }
   if (msg.type==="error") {
     if (c && !c.preview && c.mode==="wait" && msg.turn===c.turn && msg.reply) captions.answer(msg.reply);
+    if (c && !msg.fatal && msg.turn===c.turn && ["wait","speak"].includes(c.mode) && skipTurn(c,msg.reason,msg.reply)) return;
     if (c) end(msg.reason,true,!!shared);
     else {
       status("Check tab",msg.reason,true); ready=false; controls(false);
@@ -510,6 +653,7 @@ function onMessage(msg) {
     $("preview").textContent=replyReady?"Test last reply · muted":msg.detail || "No playable reply yet";
     $("chat").textContent=msg.jobTitle || msg.title || "ChatGPT";
     $("chat").title=$("chat").textContent;
+    if (!topSet) { topSet=true; keepOnTop(); }
     if (c) { c.finishCheck?.(true); return; }
     devices(false).catch(e=>status("Audio",errorText(e),true));
     return;
@@ -518,7 +662,15 @@ function onMessage(msg) {
   if (msg.type==="pong") { c.pong=Date.now(); return; }
   if (msg.type!=="answer" || c.mode!=="wait" || msg.turn!==c.turn) return;
   $("reply").textContent=msg.text;
-  if (!c.preview) captions.answer(msg.text);
+  c.answered=!c.preview;
+  const shown=!c.preview && (c.silent || $("speaker").value==="me");
+  if (!c.preview) captions.answer(msg.text,shown);
+  if (shown) {
+    c.skipped=0;
+    try { post({type:"done",turn:c.turn}); } catch(e) { fail(c,e); return; }
+    hearAgain(c);
+    return;
+  }
   c.mode="speak";
   c.stage="playback";
   c.playback={start:Date.now(),lastSound:0};
@@ -530,7 +682,7 @@ function onMessage(msg) {
   replyReady=true;
   $("preview").textContent="Test last reply · muted";
   status(c.preview?"Testing":"Speaking",c.preview?"Checking Read aloud with output muted…":
-     "Windows → "+c.sink.label+(c.monitor?" · Monitor → "+c.monitor.device.label:saved.monitor?" · Monitor unavailable":""));
+     "Playing in the meeting"+(c.monitor?" and your headphones.":saved.monitor?". Headphones unavailable.":"."));
   if (c.loop) {
     const rec=c.rec=new Recognition();
     rec.lang="en-US";
@@ -606,9 +758,10 @@ $("loop").onclick=()=>{
 async function preview(loop) {
   if (call || checking || (!loop && !replyReady) || testContext) return;
   const c=call={ctx:new AudioContext({sinkId:{type:"none"}}),mode:"setup",preview:true,loop,turn:crypto.randomUUID(),stage:"chat"};
+  clearTurns($);
+  resumed=review=false;
   controls(true);
   $("heard").textContent=loop?"Waiting for the test phrase…":"Testing the existing reply without sending a question.";
-  $("reply").textContent="";
   status("Testing","Connecting to ChatGPT audio. Output muted.");
   try {
     if (!await checkChat(c) || call!==c) return;
@@ -628,6 +781,12 @@ async function preview(loop) {
     post(loop?{type:"question",turn:c.turn,question:testPrompt}:{type:"preview",turn:c.turn});
   } catch(e) {fail(c,e);}
 };
+function computerAudio(c) {
+  if (outputs.some(d=>d.deviceId==="default" && /voicemeeter|cable|virtual/i.test(d.label)))
+    throw Error("Set Windows default playback to headphones before starting. Frog would hear its own replies.");
+  c.capture=new ComputerAudio(e=>fail(c,e));
+  return c.capture.open(c.ctx);
+}
 async function start() {
   if (call || checking || !ready) return;
   if ($("input").value==="direct" && !paired) return guide();
@@ -636,15 +795,15 @@ async function start() {
   if (testContext) throw Error("Wait until the test tone finishes.");
   save();
   const c=call={ctx:new AudioContext({sampleRate:48000,sinkId:{type:"none"}}),mode:"setup",turn:0,failures:0};
+  if (!resumed) clearTurns($);
+  resumed=review=false;
   controls(true);
   $("time").textContent="00:00";
-  $("heard").textContent="No question yet.";
-  $("reply").textContent="—";
   status("Starting",saved.input==="meeting" && !shared?"Select the meeting under Chrome Tab and turn on tab audio.":"Connecting audio…");
   try {
     const share=saved.input==="share" || saved.input==="meeting";
-    const direct=saved.input==="direct";
-    c.stage=direct?"direct":share?"share":"input";
+    const direct=saved.input==="direct", computer=saved.input==="computer";
+    c.stage=computer?"computer":direct?"direct":share?"share":"input";
     let input;
     if (direct && paired.remote) {
       delete paired.paused;
@@ -652,7 +811,7 @@ async function start() {
         throw Error("Set Windows default playback to headphones before starting.");
       c.remote=bridge;
     } else {
-      input=await (direct ? meetingAudio(c) : share ? shared || systemAudio(saved.input==="meeting") : navigator.mediaDevices.getUserMedia({audio:{deviceId:{exact:saved.input},echoCancellation:false}}));
+      input=await (computer ? computerAudio(c) : direct ? meetingAudio(c) : share ? shared || systemAudio(saved.input==="meeting") : navigator.mediaDevices.getUserMedia({audio:{deviceId:{exact:saved.input},echoCancellation:false}}));
       if (call!==c) {release(input);return;}
       c.listen=input;
       for (const video of input.getVideoTracks()) video.enabled=false;
@@ -699,6 +858,11 @@ async function start() {
     c.voice.connect(c.gate).connect(c.out);
     await c.audio.attach(ctx,c.out);
     if (call!==c) return;
+    if ($("speaker").value==="me") {
+      c.stage="microphone";
+      await openMic(c);
+      if (call!==c) return;
+    }
     c.start=c.ping=c.pong=Date.now();
     captions.begin($("chat").textContent);
     c.tick=setInterval(()=>{try {tick(c);} catch(e){fail(c,e);}},80);
@@ -728,7 +892,7 @@ navigator.mediaDevices.addEventListener("devicechange",async()=>{
   const c=call;
   const list=await navigator.mediaDevices.enumerateDevices();
   if (call!==c) return;
-  if ((c.meeting || c.remote) && list.some(d=>d.kind==="audiooutput" && d.deviceId==="default" && /voicemeeter|cable|virtual/i.test(d.label))) {
+  if ((c.meeting || c.remote || c.capture) && list.some(d=>d.kind==="audiooutput" && d.deviceId==="default" && /voicemeeter|cable|virtual/i.test(d.label))) {
     fail(c,Error("Windows playback switched to a virtual device. Set playback to headphones and reconnect."));
   } else if (!cableOutputs(list).some(d=>d.deviceId===saved.output && d.label===c.sink?.label)) {
     fail(c,Error("Selected playback disconnected. Refresh devices before resuming."));

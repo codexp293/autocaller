@@ -192,6 +192,169 @@ sealed class Speaker : IDisposable {
     }
 }
 
+// Captures everything Windows plays on the default playback device, including
+// other browsers, apps and virtual machines, as 48 kHz mono PCM.
+static class ComputerAudio {
+    [StructLayout(LayoutKind.Sequential, Pack=2)]
+    struct Format {
+        public ushort tag, channels;
+        public uint rate, bytes;
+        public ushort align, bits, extra;
+    }
+    [ComImport, Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")] class DeviceEnumerator {}
+    [ComImport, Guid("A95664D2-9614-4F35-A746-DE8DB63617E6"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IDeviceEnumerator {
+        [PreserveSig] int EnumAudioEndpoints(int flow,int states,out IntPtr devices);
+        [PreserveSig] int GetDefaultAudioEndpoint(int flow,int role,out IDevice device);
+    }
+    [ComImport, Guid("D666063F-1587-4E43-81F1-B948E807363F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IDevice {
+        [PreserveSig] int Activate(ref Guid id,int context,IntPtr parameters,[MarshalAs(UnmanagedType.IUnknown)] out object result);
+        [PreserveSig] int OpenPropertyStore(int access,out IntPtr store);
+        [PreserveSig] int GetId([MarshalAs(UnmanagedType.LPWStr)] out string id);
+    }
+    [ComImport, Guid("1CB9AD4C-DBFA-4C32-B178-C2F568A703B2"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IClient {
+        [PreserveSig] int Initialize(int mode,uint flags,long buffer,long period,ref Format format,IntPtr session);
+        [PreserveSig] int GetBufferSize(out uint frames);
+        [PreserveSig] int GetStreamLatency(out long latency);
+        [PreserveSig] int GetCurrentPadding(out uint frames);
+        [PreserveSig] int IsFormatSupported(int mode,IntPtr format,out IntPtr closest);
+        [PreserveSig] int GetMixFormat(out IntPtr format);
+        [PreserveSig] int GetDevicePeriod(out long normal,out long minimum);
+        [PreserveSig] int Start();
+        [PreserveSig] int Stop();
+        [PreserveSig] int Reset();
+        [PreserveSig] int SetEventHandle(IntPtr handle);
+        [PreserveSig] int GetService(ref Guid id,[MarshalAs(UnmanagedType.IUnknown)] out object service);
+    }
+    [ComImport, Guid("C8ADBD64-E71E-48A0-A4DE-185C395CD317"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface ICapture {
+        [PreserveSig] int GetBuffer(out IntPtr data,out uint frames,out uint flags,out long position,out long time);
+        [PreserveSig] int ReleaseBuffer(uint frames);
+        [PreserveSig] int GetNextPacketSize(out uint frames);
+    }
+    const int FrameBytes=4096;
+    static void Check(int result) { Marshal.ThrowExceptionForHR(result); }
+    static IDevice Default(IDeviceEnumerator devices,out string id) {
+        IDevice device;
+        Check(devices.GetDefaultAudioEndpoint(0,1,out device));
+        Check(device.GetId(out id));
+        return device;
+    }
+    // Returns when Windows switches to another default playback device.
+    static void Capture(IDeviceEnumerator devices,Action opened,Action<byte[]> send) {
+        string id;
+        IDevice device=Default(devices,out id);
+        object service;
+        Guid clientId=typeof(IClient).GUID, captureId=typeof(ICapture).GUID;
+        Check(device.Activate(ref clientId,23,IntPtr.Zero,out service));
+        var client=(IClient)service;
+        var format=new Format {tag=1, channels=1, rate=48000, bytes=96000, align=2, bits=16};
+        // Shared loopback, with Windows converting to the format above.
+        Check(client.Initialize(0,0x88020000,2000000,0,ref format,IntPtr.Zero));
+        Check(client.GetService(ref captureId,out service));
+        var capture=(ICapture)service;
+        Check(client.Start());
+        opened();
+        try {
+            var frame=new byte[FrameBytes];
+            int used=0;
+            var idle=Stopwatch.StartNew();
+            var checkedDevice=Stopwatch.StartNew();
+            while(true) {
+                if(checkedDevice.ElapsedMilliseconds>1000) {
+                    string current;
+                    Default(devices,out current);
+                    if(current!=id) return;
+                    checkedDevice.Restart();
+                }
+                uint count;
+                Check(capture.GetNextPacketSize(out count));
+                if(count==0) {
+                    // Windows sends nothing while no app is playing. Pass on the end of the last sound.
+                    if(used>0 && idle.ElapsedMilliseconds>40) {
+                        var tail=new byte[used];
+                        Buffer.BlockCopy(frame,0,tail,0,used);
+                        used=0;
+                        send(tail);
+                    }
+                    Thread.Sleep(5);
+                    continue;
+                }
+                IntPtr data;
+                uint flags;
+                long position, time;
+                Check(capture.GetBuffer(out data,out count,out flags,out position,out time));
+                var bytes=new byte[count*2];
+                if((flags&2)==0) Marshal.Copy(data,bytes,0,bytes.Length);
+                Check(capture.ReleaseBuffer(count));
+                for(int offset=0;offset<bytes.Length;) {
+                    int size=Math.Min(FrameBytes-used,bytes.Length-offset);
+                    Buffer.BlockCopy(bytes,offset,frame,used,size);
+                    used+=size;
+                    offset+=size;
+                    if(used==FrameBytes) { send(frame); used=0; }
+                }
+                idle.Restart();
+            }
+        } finally { client.Stop(); }
+    }
+    public static void Run(Action ready,Action<byte[]> send) {
+        var devices=(IDeviceEnumerator)new DeviceEnumerator();
+        bool announced=false;
+        Stopwatch lost=null;
+        while(true) {
+            try {
+                Capture(devices,delegate{
+                    lost=null;
+                    if(!announced) { announced=true; ready(); }
+                },send);
+            } catch(IOException) { throw; // Chrome closed the connection.
+            } catch(Exception) {
+                // Unplugging headphones removes the device shortly before Windows picks another one.
+                if(!announced) throw new IOException("Windows could not capture the default playback device. Check your Windows sound output.");
+                if(lost==null) lost=Stopwatch.StartNew();
+                if(lost.ElapsedMilliseconds>6000) throw new IOException("The Windows playback device was disconnected. Check your sound output and start again.");
+                Thread.Sleep(300);
+            }
+        }
+    }
+}
+
+// Chrome cannot keep its own window above others. The panel puts a one-time code in its
+// title so that only that window is changed.
+static class Pin {
+    delegate bool Visit(IntPtr window,IntPtr data);
+    [DllImport("user32.dll")] static extern bool EnumWindows(Visit visit,IntPtr data);
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern int GetWindowTextW(IntPtr window,StringBuilder text,int size);
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern int GetClassNameW(IntPtr window,StringBuilder text,int size);
+    [DllImport("user32.dll",SetLastError=true)] static extern bool SetWindowPos(IntPtr window,IntPtr after,int x,int y,int cx,int cy,uint flags);
+    static IntPtr Find(string code) {
+        IntPtr found=IntPtr.Zero;
+        EnumWindows(delegate(IntPtr window,IntPtr data) {
+            var text=new StringBuilder(512);
+            GetClassNameW(window,text,512);
+            if (!text.ToString().StartsWith("Chrome_WidgetWin")) return true;
+            GetWindowTextW(window,text,512);
+            if (!text.ToString().StartsWith("["+code+"] Speaking Frog")) return true;
+            found=window;
+            return false;
+        },IntPtr.Zero);
+        return found;
+    }
+    public static bool Set(string code,bool on) {
+        if (!Regex.IsMatch(code,@"\A[a-f0-9]{8}\z")) throw new IOException("Invalid window code.");
+        // Chrome updates the window title shortly after the page does.
+        for (int i=0;i<30;i++) {
+            IntPtr window=Find(code);
+            // Keep the size, the position and the active window.
+            if (window!=IntPtr.Zero) return SetWindowPos(window,new IntPtr(on?-1:-2),0,0,0,0,0x13);
+            Thread.Sleep(100);
+        }
+        return false;
+    }
+}
 class AudioHost {
     static readonly JavaScriptSerializer json = new JavaScriptSerializer {MaxJsonLength=16384, RecursionLimit=4};
     static readonly BinaryWriter output = new BinaryWriter(Console.OpenStandardOutput());
@@ -272,6 +435,19 @@ class AudioHost {
         }
         return 0;
     }
+    static int Listen(BinaryReader input,bool dry) {
+        // Chrome closing the port ends the capture.
+        var closed=new Thread(delegate(){
+            try { while(input.BaseStream.ReadByte()!=-1){} } catch(Exception) {}
+            Environment.Exit(0);
+        });
+        closed.IsBackground=true;
+        closed.Start();
+        Action ready=delegate{Send(new {type="listening"});};
+        if(dry) { ready(); Thread.Sleep(Timeout.Infinite); }
+        ComputerAudio.Run(ready,delegate(byte[] data){Send(new {type="audio",data=Convert.ToBase64String(data)});});
+        return 0;
+    }
     static int Main(string[] args) {
         bool dry=args.Length==1 && args[0]=="--dry-run";
         if (args.Length>=3 && args[0]=="--match") {
@@ -304,8 +480,12 @@ class AudioHost {
                 string type=msg["type"];
                 if (!ready && type=="bridge") {
                     return Bridge(input,msg["role"]);
+                } else if (!ready && type=="listen") {
+                    return Listen(input,dry);
                 } else if (!ready && type=="inspect") {
                     Send(new {type="devices",state=Speaker.Inspect()});
+                } else if (!ready && type=="pin") {
+                    Send(new {type="pinned",done=Pin.Set(msg["code"],msg["on"]=="1")});
                 } else if (!ready && type=="availability") {
                     var busy=new List<string>();
                     if(Routes.Occupied("VB-CABLE")) busy.Add("VB-CABLE");
@@ -320,12 +500,13 @@ class AudioHost {
                         try { monitor=new Speaker(phones,false,true); } catch(IOException) { }
                     }
                     ready=true;
-                    Send(new {type="ready",monitor=monitor!=null,routing=1});
+                    Send(new {type="ready",monitor=monitor!=null,routing=2});
                 } else if (ready && type=="pcm") {
                     byte[] data=Convert.FromBase64String(msg["data"]);
                     if (data.Length==0 || data.Length>4096 || data.Length%2!=0) throw new IOException("Invalid PCM frame.");
                     if (cable!=null) cable.Play(data);
-                    if (monitor!=null) {
+                    // The user's own voice goes to the meeting only, not back to their headphones.
+                    if (monitor!=null && !msg.ContainsKey("solo")) {
                         try { monitor.Play(data); } catch(IOException) { monitor.Dispose(); monitor=null; }
                     }
                     Send(new {type="queued",samples=data.Length/2,monitor=monitor!=null});

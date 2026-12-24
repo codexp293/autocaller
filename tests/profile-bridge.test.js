@@ -107,6 +107,19 @@ test("Begun captures only its own tab after Start, pauses recognition and releas
   assert.equal(sent.at(-1).type,"level");
   rec.onresult({results:[{isFinal:true,0:{transcript:"words"}}]});
   assert.equal(sent.at(-1).final,"words");
+  // Recognition can restart after hearing only part of a word. That must not hold the question back.
+  rec.onend();
+  finish();
+  rec.onresult({results:[{isFinal:false,0:{transcript:"and"}}]});
+  assert.equal(sent.at(-1).pending,"and");
+  rec.onend();
+  assert.equal(sent.at(-1).final,"words");
+  assert.equal(sent.at(-1).pending,"");
+  // A restart without any words is not reported: it would restart the silence countdown.
+  finish();
+  const before=sent.length;
+  rec.onend();
+  assert.equal(sent.length,before);
   receive("data",{type:"pause",token:"a"});
   assert.ok(paused && !stopped);
   update(31,{status:"loading"});

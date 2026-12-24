@@ -1,9 +1,8 @@
-Speaking Frog 2.0.9.11 for Windows x64
+Speaking Frog 2.0.9.23 for Windows x64
 
 Run Install Speaking Frog.bat once before loading the extension.
-Clicking Frog starts the local helper automatically. For meetings in
-separate profiles, follow Separate profiles.txt after step 4. Install
-Frog only in the ChatGPT profile for that setup. No sign-in task is added.
+Frog hears everything playing on this computer: any browser, app or
+virtual machine. Nothing needs to be shared or connected.
 
 1. Extract the complete ZIP into a permanent folder. If upgrading, close Frog
    after your call and use the same folder as before to retain local history.
@@ -27,26 +26,27 @@ Frog only in the ChatGPT profile for that setup. No sign-in task is added.
    access. Refresh ChatGPT and click the frog in an existing conversation.
    If you move this folder, run setup again and load the new extension folder.
 
-5. Use regular Chrome windows with the extension toolbar. Frog runs one
-   call at a time: one ChatGPT chat linked to one Begun meeting. Use a
-   separate Chrome profile for the Begun meeting and pin Frog in both.
+5. Every call, with participants' consent:
+   a. Set the meeting microphone to CABLE Output and its speaker to your
+      headphones, which must be the Windows default output.
+   b. In your ChatGPT conversation click Frog. Click Allow audio if shown.
+   c. Click Start listening. Each question is sent after a short silence.
+      Click Send now to send it immediately. Click Stop call when finished.
+   d. To answer yourself, choose Me at the bottom. Frog then shows the
+      answer without speaking and sends your real microphone to the meeting.
+      You can switch during a call. Keep the meeting microphone on CABLE Output.
+   Close music and videos: Frog hears them too. Chrome may process speech
+   online. Transcripts are stored in this Chrome profile.
 
-6. Use only with participants' consent.
-   In ChatGPT click Frog, allow audio if prompted and click Connect Begun.
-   Leave the panel open.
-   In the Begun profile, open the meeting in a normal tab. Click Frog and
-   click Connect to ChatGPT.
-   Set the Begun microphone to CABLE Output and its speaker to headphones.
+6. Meeting inside a virtual machine: turn on sound output and input for the
+   VM. Set the Windows default microphone on this computer to CABLE Output
+   during the call and choose the VM's normal microphone in the meeting.
 
-   Keep both panels open. Verify the connected meeting in ChatGPT.
-   This mode sends the tab title, host, captions and sound levels to the
-   chat panel via the local helper. Chrome may process speech online.
-   Transcripts are stored in the ChatGPT extension profile.
+7. To hear one meeting tab only, set Listen to to Connected meeting tab and
+   follow Separate profiles.txt.
 
-7. Before joining, test in a private lobby. In the ChatGPT panel open
-   Advanced settings and click Test output. Only the Begun microphone meter
-   should move. Then click Start listening. Reconnect after navigation.
-   Stop call ends capture and leaves the meeting open.
+8. Before joining, test in a private lobby. Open More settings and
+   click Test output. Only the meeting microphone meter should move.
    Keep Windows and meeting playback on physical headphones. Do not send
    other applications to VB-CABLE.
 

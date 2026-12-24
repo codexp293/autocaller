@@ -44,10 +44,11 @@ export function callHistory(storage, changed) {
       if (final) draft=null;
       persist();
     },
-    answer(text) {
+    answer(text,shown=false) {
       if (!current || !text.trim()) return;
-      reply={speaker:"Speaking Frog",at:Date.now(),text,note:"Playback unconfirmed"};
+      reply={speaker:"Speaking Frog",at:Date.now(),text,note:shown?"Shown, not spoken":"Playback unconfirmed"};
       current.entries.push(reply);
+      if (shown) reply=null;
       persist();
     },
     played() {

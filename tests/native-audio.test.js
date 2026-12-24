@@ -4,8 +4,8 @@ import vm from "node:vm";
 import {readFileSync,existsSync} from "node:fs";
 import {spawn,spawnSync} from "node:child_process";
 import {fileURLToPath} from "node:url";
-import {NativeAudio} from "../chrome/frog-caller-chrome/native-audio.js";
-import {cableName,cableMic,cableOutputs,preferredCable,cableProblem,routeError} from "../chrome/frog-caller-chrome/logic.js";
+import {NativeAudio,ComputerAudio} from "../chrome/frog-caller-chrome/native-audio.js";
+import {ownMic,cableName,cableMic,cableOutputs,preferredCable,cableProblem,routeError} from "../chrome/frog-caller-chrome/logic.js";
 
 // Keep route locks apart from a live Frog session on this machine.
 process.env.SPEAKINGFROG_TEST_NAMESPACE="NodeTest";
@@ -113,7 +113,7 @@ test("worklet and native port preserve samples and wait for the Windows drain",a
   t.after(()=>{delete globalThis.chrome;delete globalThis.AudioWorkletNode;});
   const audio=new NativeAudio(e=>failed=e);
   const ready=audio.open({label:cable});
-  receive({type:"ready",monitor:false,routing:1});
+  receive({type:"ready",monitor:false,routing:2});
   await ready;
   await audio.attach({audioWorklet:{async addModule(p){assert.equal(p,"pcm.js");}}},{connect:n=>n});
   const block=new Float32Array(128).fill(.5);
@@ -137,6 +137,76 @@ test("worklet and native port preserve samples and wait for the Windows drain",a
   assert.equal(finished,true);
   disconnect();
   assert.match(failed.message,/disconnected/);
+});
+
+test("computer audio plays captured frames in order, stays live and reports a lost helper",async t=>{
+  let Processor,receive,disconnect,failed,sent=[];
+  vm.runInNewContext(readFileSync(new URL("../chrome/frog-caller-chrome/listen.js",import.meta.url),"utf8"),{
+    AudioWorkletProcessor:class{port={};},
+    registerProcessor(name,cls){assert.equal(name,"frog-listen");Processor=cls;}
+  });
+  const processor=new Processor();
+  globalThis.AudioWorkletNode=class {
+    port={postMessage:data=>processor.port.onmessage({data})};
+    connect(){} disconnect(){this.gone=true;}
+  };
+  const port={onMessage:{addListener:f=>receive=f},onDisconnect:{addListener:f=>disconnect=f},postMessage:m=>sent.push(m),disconnect(){}};
+  globalThis.chrome={runtime:{connectNative:()=>port}};
+  t.after(()=>{delete globalThis.chrome;delete globalThis.AudioWorkletNode;});
+  const ctx={audioWorklet:{async addModule(p){assert.equal(p,"listen.js");}},createMediaStreamDestination:()=>({stream:"live"})};
+  const audio=new ComputerAudio(e=>failed=e);
+  const opened=audio.open(ctx);
+  await new Promise(r=>setImmediate(r));
+  assert.deepEqual(sent,[{type:"listen"}]);
+  receive({type:"listening"});
+  assert.equal(await opened,"live");
+  const block=()=>{const out=new Float32Array(128);processor.process([],[[out]]);return out;};
+  const frame=(value,length=2048)=>receive({type:"audio",data:Buffer.from(new Int16Array(length).fill(value).buffer).toString("base64")});
+  assert.equal(block()[0],0);
+  frame(8192);
+  assert.equal(block()[0],0,"waits for a small reserve");
+  frame(16384);
+  const heard=Array.from({length:32},()=>[...block()]).flat();
+  assert.ok(heard.slice(0,2048).every(v=>v===.25) && heard.slice(2048).every(v=>v===.5));
+  assert.equal(block()[0],0);
+  // The end of a short sound is not held back until the next one.
+  frame(8192,100);
+  assert.ok(Array.from({length:45},()=>block()[0]).includes(.25));
+  for(let i=0;i<40;i++) frame(i);
+  assert.ok(processor.total<=24000);
+  disconnect();
+  assert.match(failed.message,/disconnected/);
+  const old=new ComputerAudio(()=>{});
+  const rejected=assert.rejects(old.open(ctx),/Install Speaking Frog/);
+  await new Promise(r=>setImmediate(r));
+  receive({type:"error",message:"Unexpected audio command."});
+  await rejected;
+});
+
+test("the user's own voice uses a real microphone, stays live and is marked for the meeting only",{skip},()=>{
+  const mic=(label,deviceId,groupId)=>({kind:"audioinput",label,deviceId,groupId});
+  const loop=mic("CABLE Output (VB-Audio Virtual Cable)","loop","v"),usb=mic("Microphone (USB)","usb","u"),built=mic("Microphone (Realtek)","in","b");
+  assert.equal(ownMic([mic("Default - CABLE Output (VB-Audio Virtual Cable)","default","v"),loop,built,usb]),built);
+  assert.equal(ownMic([mic("Default - Microphone (USB)","default","u"),loop,built,usb]),usb);
+  assert.equal(ownMic([loop]),undefined);
+  const sent=[],audio=new NativeAudio(()=>assert.fail());
+  audio.port={postMessage:m=>sent.push(m)};
+  audio.solo=true;
+  for(let i=0;i<20;i++)audio.write(new Int16Array([1,2]));
+  assert.equal(sent.length,9,"late frames are dropped instead of adding delay");
+  audio.solo=false;
+  audio.write(new Int16Array([3]));
+  assert.deepEqual(sent.map(m=>m.solo),[...Array(9).fill("1"),undefined]);
+  const {status,replies}=run([open,...sent,{type:"drain"}]);
+  assert.equal(status,0);
+  assert.equal(replies[0].routing,2);
+  assert.equal(replies.filter(m=>m.type==="queued").length,10);
+});
+
+test("Windows host starts and ends computer audio capture with the Chrome connection",{skip},()=>{
+  const {status,replies}=run([{type:"listen"}]);
+  assert.equal(status,0);
+  assert.ok(replies.length<=1 && replies.every(m=>m.type==="listening"));
 });
 
 test("a second host process cannot take VB-CABLE until the first disconnects",{skip,timeout:15000},async t=>{

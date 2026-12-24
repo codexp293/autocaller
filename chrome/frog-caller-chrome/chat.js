@@ -43,12 +43,45 @@
     const next=messageHeadings(document).find(h=>follows(node,h));
     return [...document.querySelectorAll(selector)].find(b=>follows(node,b) && (!next || follows(b,next)));
   }
+  function clean(body) {
+    body.querySelectorAll('button,[role="button"],.sr-only,style,script,svg,[aria-hidden="true"]').forEach(n=>n.remove());
+    // Range text has no line breaks, so "end.</p><p>Next" would be read as "end.Next".
+    body.querySelectorAll("p,li,h1,h2,h3,h4,h5,h6,pre,tr,blockquote,br").forEach(n=>n.append("\n"));
+    return body;
+  }
+  // The conversation as plain text, up to a node, without the message box.
+  function conversation(end) {
+    const main=document.querySelector("main");
+    if (!main?.cloneNode) return "";
+    const range=document.createRange();
+    range.selectNodeContents(main);
+    if (end) range.setEndBefore(end);
+    const body=range.cloneContents();
+    body.querySelectorAll('form,textarea,[contenteditable="true"],[data-testid="composer"],#composer-background').forEach(n=>n.remove());
+    return clean(body).textContent;
+  }
+  function mentions(text,question) {
+    const words=normalize(question).split(" ").map(w=>w.replace(/[.*+?^${}()|[\]\\]/g,"\\$&"));
+    return words[0] ? [...text.matchAll(RegExp(words.join("\\s+"),"g"))] : [];
+  }
+  // ChatGPT can show a message long before its Edit button, or without one. The words of the
+  // question then confirm that it arrived, and the reply is the text between them and Read aloud.
+  function replyByText(job) {
+    const answer=turns("assistant").at(-1);
+    if (!answer || answer===job.lastAnswer) return null;
+    const text=conversation(answer.matches?.(readSelector) ? answer : actionAfter(answer,readSelector) || readControl(turnRoot(answer,"assistant")));
+    const found=mentions(text,job.question);
+    // Without a new mention before it, this is an older reply that was drawn again.
+    if (found.length<=job.mentions) return null;
+    const match=found[job.mentions];
+    const reply=text.slice(match.index+match[0].length).replace(/^\s*ChatGPT said:\s*/i,"").trim();
+    return {answer,article:answerRoot(answer),text:reply};
+  }
   function between(start,end) {
     const range=document.createRange();
     range.setStartAfter(start);
     range.setEndBefore(end);
-    const body=range.cloneContents();
-    body.querySelectorAll('button,[role="button"],.sr-only,style,script,svg,[aria-hidden="true"]').forEach(n=>n.remove());
+    const body=clean(range.cloneContents());
     return (body.querySelector(".markdown, .whitespace-pre-wrap, .user-message-bubble") || body).textContent.trim();
   }
   function messageHeadings(root) {
@@ -103,7 +136,7 @@
     return value.replace(role==="user"?/^\s*You said:\s*/i:/^\s*ChatGPT said:\s*/i,"").trim();
   }
   // Short page summary for the confirmation error, so layout changes on ChatGPT can be diagnosed.
-  function diagnose() {
+  function diagnose(job) {
     try {
       const scope=document.querySelector("main") || document;
       const headings=[...scope.querySelectorAll(headingSelector)].filter(n=>/^You said:?$/i.test(headingText(n))).length;
@@ -111,7 +144,9 @@
       const controls=scope.querySelectorAll(userSelector).length;
       const last=turns("user").at(-1);
       const text=last ? normalize(turnText(last,"user")).slice(0,40) : "none";
-      return "[debug: headings "+headings+", marked "+marked+", buttons "+controls+", last \""+text+"\"]";
+      return "[debug: headings "+headings+", marked "+marked+", buttons "+controls+", last \""+text+"\", seen "+job.mentions+" to "+mentions(conversation(),job.question).length+
+        ", box "+(draft(composer() || {value:""}) ? "full" : "empty")+(busy() ? ", busy" : "")+
+        ", replies "+turns("assistant").length+(turns("assistant").at(-1)===job.lastAnswer ? "" : " new")+"]";
     } catch (e) { return "[debug failed: "+e.message+"]"; }
   }
   function jobHeading(text) {
@@ -140,11 +175,14 @@
     }
     return "";
   }
+  function answerRoot(answer) {
+    const article = turnRoot(answer,"assistant");
+    return actionAfter(answer,readSelector) || (answer.matches?.(readSelector) ? answer : readControl(article) ? article : answer.closest("[data-testid^='conversation-turn-']") || answer.closest("article,section") || article);
+  }
   function latestPair() {
     const user=turns("user").at(-1),answer=turns("assistant").at(-1);
     if (!user || !answer || !(user.compareDocumentPosition(answer) & Node.DOCUMENT_POSITION_FOLLOWING)) return null;
-    const article = turnRoot(answer,"assistant");
-    const root = actionAfter(answer,readSelector) || (answer.matches?.(readSelector) ? answer : readControl(article) ? article : answer.closest("[data-testid^='conversation-turn-']") || answer.closest("article,section") || article);
+    const root = answerRoot(answer);
     let text=turnText(answer,"assistant");
     if (answer.matches?.(readSelector) && user.matches?.(userSelector)) {
       // In compact ChatGPT layouts the action buttons are siblings of the message.
@@ -181,6 +219,7 @@
     job.lastUser = users.at(-1);
     job.lastText=job.lastUser && turnText(job.lastUser,"user");
     job.lastAnswer = turns("assistant").at(-1);
+    job.mentions = mentions(conversation(),job.question).length;
     job.started = Date.now();
     box.focus();
     const data = new DataTransfer();
@@ -205,7 +244,7 @@
       if (draft(box) !== normalize(job.question)) throw Error("The ChatGPT draft changed. Nothing was sent.");
       const send = sendButton(box);
       if (busy() || !send) {
-        if (Date.now() - job.started > 8000) throw Error("ChatGPT Send button unavailable. Check the draft.");
+        if (Date.now() - job.started > 15000) throw Error("ChatGPT Send button unavailable. Check the draft.");
         return;
       }
       job.sent = true;
@@ -213,20 +252,33 @@
       return;
     }
     const user = turns("user").at(-1);
-    if (!user || (user === job.lastUser && turnText(user,"user")===job.lastText)) {
-      if (Date.now() - job.started > 18000) throw Error("Could not confirm that ChatGPT received the question. " + diagnose());
+    const added = user && (user !== job.lastUser || turnText(user,"user")!==job.lastText);
+    const matches = added && normalize(turnText(user,"user")) === normalize(job.question);
+    if (!matches && !job.byText) job.byText = mentions(conversation(),job.question).length > job.mentions;
+    if (!matches && !job.byText) {
+      if (added) {
+        if (!job.mismatch) job.mismatch = Date.now();
+        if (Date.now() - job.mismatch < 2000) return;
+        throw Error("A different message appeared in ChatGPT. Check the paired conversation.");
+      }
+      // A busy page or an uncleared message box means ChatGPT is still accepting the message.
+      const box = composer();
+      const limit = busy() || (box && draft(box)) ? 45000 : 18000;
+      if (Date.now() - job.started > limit) throw Error("Could not confirm that ChatGPT received the question. " + diagnose(job));
       return;
     }
-    if (normalize(turnText(user,"user")) !== normalize(job.question)) {
-      if (!job.mismatch) job.mismatch = Date.now();
-      if (Date.now() - job.mismatch < 2000) return;
-      throw Error("A different message appeared in ChatGPT. Check the paired conversation.");
-    }
-    const pair=latestPair();
+    if (matches) job.byText = false;
+    const pair=job.byText ? replyByText(job) : latestPair();
     if (busy()) { job.awaitingVoice=null; job.candidate=null; return; }
-    if (!pair || pair.user!==user || pair.answer===job.lastAnswer) return;
+    if (!pair || (!job.byText && pair.user!==user) || pair.answer===job.lastAnswer) return;
     const {answer,article,text}=pair;
     if (!text) return;
+    if (job.silent) {
+      // The user speaks this answer, so there is no need to wait for Read aloud.
+      if (job.candidate === text) return {text};
+      job.candidate = text;
+      return;
+    }
     const voice=readControl(article);
     if (!voice || voice.disabled || voice.getAttribute("aria-disabled")==="true") {
       // ChatGPT can mount the copy action several seconds before playback.
@@ -237,7 +289,7 @@
       if (Date.now()-job.voiceSince>=30000) throw Object.assign(Error("Read aloud is unavailable for this reply. Check the ChatGPT tab."),{reply:text});
       return;
     }
-    if (job.candidate === text) return {text, article, answer};
+    if (job.candidate === text) return {text, article, answer, job:job.byText ? job : null};
     job.candidate = text;
   }
 
@@ -258,11 +310,11 @@
     if (connection === link) connection = null;
     const control = link.article && readControl(link.article);
     if (playing(control)) control.click();
-    link.job = link.article = link.answer = link.turn = link.played = link.expected = null;
+    link.job = link.article = link.answer = link.turn = link.played = link.expected = link.byText = null;
   }
   async function ask(link, request) {
     if (link.job || link.article) throw Error("Another reply is in progress.");
-    const job = {question:request.question};
+    const job = {question:request.question,silent:!!request.silent};
     link.job = job;
     try {
       start(job,link);
@@ -271,11 +323,13 @@
         if (!valid(link) || link.job !== job) break;
         const reply = advance(job);
         if (!reply) continue;
+        if (job.silent) return reply.text;
         const button = readControl(reply.article);
         if (!button || button.disabled) throw Error("Read aloud is unavailable for this reply. Check the ChatGPT tab.");
         if (playing(button)) throw Error("Stop existing audio on the ChatGPT tab first.");
         link.article = reply.article;
         link.answer = reply.answer;
+        link.byText = reply.job;
         link.expected = {question:normalize(job.question),text:normalize(reply.text)};
         link.turn = request.turn;
         return reply.text;
@@ -314,6 +368,7 @@
           if (!pair?.text || !readControl(pair.article) || busy()) throw Error("No completed reply with Read aloud was found.");
           link.article=pair.article;
           link.answer=pair.answer;
+          link.byText=null;
           link.expected={question:normalize(turnText(pair.user,"user")),text:normalize(pair.text)};
           link.turn=request.turn;
           send({type:"answer",turn:request.turn,text:pair.text});
@@ -327,9 +382,9 @@
           let button;
           for(let attempt=0;attempt<10;attempt++){
             if (!valid(link) || link.turn!==request.turn || !link.article || link.played===link.turn) return;
-            const pair=latestPair();
+            const pair=link.byText ? replyByText(link.byText) : latestPair();
             if (pair && (normalize(pair.text)!==link.expected.text ||
-                normalize(turnText(pair.user,"user"))!==link.expected.question))
+                (pair.user && normalize(turnText(pair.user,"user"))!==link.expected.question)))
               throw Error("A different reply appeared. Playback cancelled.");
             button=pair && readControl(pair.article);
             if(button && button.isConnected!==false && !button.disabled && button.getAttribute("aria-disabled")!=="true"){
@@ -349,7 +404,7 @@
           link.article = null;
           link.answer = null;
         }
-      } catch (e) { send({type:"error",reason:e.message,turn:request.turn,reply:e.reply}); }
+      } catch (e) { send({type:"error",reason:e.message,turn:request.turn,reply:e.reply,fatal:!valid(link)}); }
     });
   });
 })();

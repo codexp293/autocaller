@@ -81,8 +81,8 @@ function recognize(t) {
   rec.lang=t.lang;
   rec.continuous=rec.interimResults=true;
   const current=()=>turn===t && t.rec===rec;
-  let final="";
-  function send(pending) {
+  let final="",pending="";
+  function send() {
     link.send({type:"caption",token:t.token,final:[t.previous,final].filter(Boolean).join(" "),pending});
   }
   rec.onresult=e=>{
@@ -93,8 +93,8 @@ function recognize(t) {
       t.words=true;
       show("Listening","Speech recognized.");
     }
-    final=words.final;
-    send(words.pending);
+    ({final,pending}=words);
+    send();
   };
   rec.onerror=e=>{
     if (!current() || e.error==="no-speech") return;
@@ -104,7 +104,10 @@ function recognize(t) {
   rec.onend=()=>{
     if (!current()) return;
     t.rec=null;
-    if (final) send("");
+    // Words that were never finalized must not hold back the question already heard.
+    const heard=final || pending;
+    pending="";
+    if (heard) send();
     t.previous=[t.previous,final].filter(Boolean).join(" ");
     t.retry=setTimeout(()=>recognize(t),t.failures?1200:250);
   };

@@ -5,7 +5,9 @@ class FrogPCM extends AudioWorkletProcessor {
     this.frame=new Int16Array(2048);
     this.used=0;
     this.port.onmessage=({data})=>{
-      this.active=data;
+      this.active=data===true;
+      // Pausing discards what is left. Finishing a reply sends it and reports the end.
+      if (data==="pause") { this.used=0; return; }
       if (!data) {
         if (this.used) this.port.postMessage(this.frame.slice(0,this.used));
         this.used=0;

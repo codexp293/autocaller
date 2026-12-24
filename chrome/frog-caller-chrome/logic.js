@@ -11,6 +11,12 @@ export function cableMic(devices) {
   return devices.find(d=>d.kind==="audioinput" && explicit(d) &&
     endpoint.exec(d.label)?.[1].toLowerCase()==="cable output");
 }
+// The user's real microphone. Windows may use CABLE Output as its default for a virtual machine.
+export function ownMic(devices) {
+  const real=devices.filter(d=>d.kind==="audioinput" && explicit(d) && !/cable|voicemeeter|virtual|stereo mix/i.test(d.label));
+  const usual=devices.find(d=>d.kind==="audioinput" && d.deviceId==="default");
+  return real.find(d=>usual?.groupId && d.groupId===usual.groupId) || real[0];
+}
 export function cableOutputs(devices) {
   return devices.filter(d=>d.kind==="audiooutput" && explicit(d) && cableName(d.label))
     .sort((a,b)=>rank(a.label)-rank(b.label));

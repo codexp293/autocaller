@@ -133,8 +133,9 @@ test("controller directs captured playback to the cable, pauses speech input, re
   const contexts=[];
   let deviceChanged;
   let msg, runTick, timer, rec, output, now=1000, volume=0, gate, shares=0, headphones,pair,player,changed,removed;
-  const captures=[];
-  const element=id=>el[id]??={classList:{toggle(){}},selectedOptions:[{text:"Call tab"}],replaceChildren(...options){this.options=options;},value:"",checked:false};
+  const captures=[],pins=[];
+  let pinError="";
+  const element=id=>el[id]??={classList:{toggle(){}},selectedOptions:[{text:"Call tab"}],replaceChildren(...options){this.options=options;},append(node){(this.options??=[]).push(node);},value:"",checked:false};
   const stream=()=>{
     const track={label:"test",enabled:true,addEventListener(){},stop(){this.stopped=true;}};
     tracks.push(track);
@@ -143,7 +144,7 @@ test("controller directs captured playback to the cable, pauses speech input, re
   const port={onMessage:{addListener:f=>msg=f},onDisconnect:{addListener(){}},postMessage:m=>{
     messages.push(m);if(m.type==="check")msg({type:"ready",title:"Test"});
   }};
-  class Node { connect(n){return n;} getFloatTimeDomainData(b){b.fill(volume);} }
+  class Node { connect(n){return n;} disconnect(){} getFloatTimeDomainData(b){b.fill(volume);} }
   const storage=fakeStorage();
   if (originalCaller) storage.setItem("routing",JSON.stringify({input:"share",delay:5,monitor:true,output:"speaker"}));
   else storage.setItem("routing",'{"input":"tab","monitor":false}');
@@ -151,7 +152,7 @@ test("controller directs captured playback to the cable, pauses speech input, re
   const log=callHistory(storage,()=>{});
   const context={setupHistory:()=>log,URLSearchParams,location:{search:"?tab=55&path=/c/test"},localStorage:storage,
     Audio:class{async play(){player=this;}pause(){this.paused=true;}},
-    Option:class{constructor(text,value){this.text=text;this.value=value;}},document:{getElementById:element,body:element("body")},Date:{now:()=>now},
+    Option:class{constructor(text,value){this.text=text;this.value=value;}},document:{getElementById:element,createElement:()=>({}),body:element("body")},Date:{now:()=>now},
     window:{addEventListener(){},SpeechRecognition:class{start(track){rec=this;this.track=track;}abort(){this.aborted=true;}}},
     URL,chrome:{runtime:{id:"frog",onMessage:{addListener:f=>pair=f}},tabs:{onRemoved:{addListener:f=>removed=f},onUpdated:{addListener:f=>changed=f},connect:()=>port,getCurrent:async()=>({id:9}),get:async()=>({url:"https://call.example.org/"})},scripting:{executeScript:async()=>{}},tabCapture:{getMediaStreamId:async({targetTabId})=>{captures.push(targetTabId);return "audio";}}},
     navigator:{mediaDevices:{addEventListener(name,fn){if(name==="devicechange")deviceChanged=fn;},enumerateDevices:async()=>[{label:"Headphones",deviceId:"phones",kind:"audiooutput"},{label:"CABLE Input (VB-Audio Virtual Cable)",deviceId:"speaker",kind:"audiooutput"}],
@@ -161,13 +162,16 @@ test("controller directs captured playback to the cable, pauses speech input, re
         assert.equal(options.systemAudio,"include");
         return stream();
       },getUserMedia:async()=>stream()}},
+    crypto,
     NativeAudio:class{
+      static async pin(code,on){pins.push({code,on,title:context.document.title});if(pinError)throw Error(pinError);return true;}
       constructor(fail,lost){this.lost=lost;}
       write(frame){context.samples=(context.samples||0)+frame.length;}
       async request(m){assert.equal(m.type,"drain");}
       async open(sink,monitor){output=sink.deviceId;headphones=monitor?.deviceId;return !!monitor;}
       async attach(ctx,source){assert.ok(source instanceof Node);}
       start(){this.active=true;context.playing=true;}
+      pause(){context.playing=false;}
       finishTurn(done){context.playing=false;context.drained=done;}
       dropMonitor(){headphones=null;this.lost();}
       close(){context.playing=false;}
@@ -182,12 +186,165 @@ test("controller directs captured playback to the cable, pauses speech input, re
       createAnalyser(){return new Node();} createGain(){this.gate=new Node();this.gate.gain={};if(this.sinkId!=="phones")gate=this.gate;return this.gate;}},
     setInterval:f=>runTick=f,clearInterval(){},setTimeout:f=>timer=f,clearTimeout(){},
     ...logic};
-  vm.runInNewContext((await load("caller.js")).replace(/^.*?import .*?;/gm,""),context);
+  vm.runInNewContext((await load("turns.js")).replaceAll("export function","function")+(await load("caller.js")).replace(/^.*?import .*?;/gm,""),context);
   await new Promise(r=>setImmediate(r));
+  // The window stays on top by default. Only its own title carries the one-time code.
+  assert.deepEqual(pins.map(p=>p.on),[true]);
+  assert.match(pins[0].code,/^[a-f0-9]{8}$/);
+  assert.equal(pins[0].title,"["+pins[0].code+"] Speaking Frog - Test");
+  assert.equal(context.document.title,"Speaking Frog - Test");
+  assert.equal(el["top-note"].hidden,true);
+  pinError="Unexpected audio command.";
+  el.top.checked=false;el.top.onchange();
+  await new Promise(r=>setImmediate(r));
+  assert.equal(pins[1].on,false);
+  assert.match(el["top-note"].textContent,/Install Speaking Frog\.bat/);
+  assert.equal(JSON.parse(storage.getItem("routing")).top,false);
+  pinError="";
+  el.top.checked=true;el.top.onchange();
+  await new Promise(r=>setImmediate(r));
+  assert.equal(el["top-note"].hidden,true);
   assert.equal(el.monitor.checked,true);
   assert.equal(el.monitor.disabled,false);
   assert.equal(el.delay.value,"3");
-  assert.equal(el.input.value,"direct");
+  // Listening to the whole computer is the default and needs no pairing or sharing.
+  assert.equal(el.input.value,"computer");
+  assert.equal(el.pairing.hidden,true);
+  assert.equal(el.toggle.disabled,false);
+  let computerFailed,computerClosed=0;
+  context.ComputerAudio=class{
+    constructor(fail){computerFailed=fail;}
+    async open(ctx){assert.equal(ctx,contexts.at(-1));return stream();}
+    close(){computerClosed++;}
+  };
+  el.toggle.onclick();
+  await new Promise(r=>setImmediate(r));
+  assert.equal(el.phase.textContent,"Listening");
+  assert.equal(shares,0);
+  assert.deepEqual(captures,[55]);
+  assert.equal(rec.track,tracks[0]);
+  // Send now skips the silence, includes unfinished words and sends only once.
+  assert.equal(el["send-now"].hidden,false);
+  assert.equal(el["send-now"].disabled,true);
+  el["send-now"].onclick();
+  assert.equal(messages.some(m=>m.type==="question"),false);
+  rec.onresult({results:[Object.assign([{transcript:"Tell me about"}],{isFinal:true}),Object.assign([{transcript:"yourself"}],{isFinal:false})]});
+  runTick();
+  assert.equal(el["send-now"].disabled,false);
+  el["send-now"].onclick();
+  el["send-now"].onclick();
+  assert.deepEqual(messages.filter(m=>m.type==="question").map(m=>m.question),["Tell me about yourself"]);
+  assert.equal(el.phase.textContent,"Thinking");
+  assert.equal(el["send-now"].disabled,true);
+  el.toggle.onclick();
+  assert.equal(el["send-now"].hidden,true);
+  assert.equal(log.list()[0].entries[0].text,"Tell me about yourself");
+  log.remove(log.list()[0].id);
+  assert.equal(computerClosed,1);
+  assert.ok(tracks.every(t=>t.stopped));
+  el.toggle.onclick();
+  await new Promise(r=>setImmediate(r));
+  computerFailed(Error("The Windows playback device was disconnected."));
+  assert.match(el.status.textContent,/device was disconnected/);
+  assert.equal(computerClosed,2);
+  // A virtual default output would feed Frog its own replies.
+  const usual=context.navigator.mediaDevices.enumerateDevices;
+  context.navigator.mediaDevices.enumerateDevices=async()=>[...await usual(),{label:"Default - CABLE Input (VB-Audio Virtual Cable)",deviceId:"default",kind:"audiooutput"}];
+  await deviceChanged();
+  el.toggle.onclick();
+  await new Promise(r=>setImmediate(r));
+  assert.match(el.status.textContent,/default playback to headphones/);
+  context.navigator.mediaDevices.enumerateDevices=usual;
+  await deviceChanged();
+  // Answering yourself: the answer is shown, nothing is read aloud and the real microphone reaches the cable.
+  const mics=[],media0=context.navigator.mediaDevices,openAny=media0.getUserMedia;
+  media0.enumerateDevices=async()=>[...await usual(),{label:"Default - CABLE Output (VB-Audio Virtual Cable)",deviceId:"default",kind:"audioinput"},
+    {label:"CABLE Output (VB-Audio Virtual Cable)",deviceId:"loop",kind:"audioinput"},{label:"Microphone (USB)",deviceId:"usb",kind:"audioinput"}];
+  media0.getUserMedia=async o=>{const s=await openAny(o);if(o.audio.deviceId){mics.push(o.audio.deviceId.exact);s.mic=true;}return s;};
+  messages.length=0;
+  el.speaker.value="me";await el.speaker.onchange();
+  el.toggle.onclick();
+  await new Promise(r=>setImmediate(r));
+  assert.deepEqual(mics,["usb"]);
+  assert.equal(context.playing,true);
+  const say=t=>{rec.onresult({results:[Object.assign([{transcript:t}],{isFinal:true})]});el["send-now"].onclick();};
+  say("Why us?");
+  assert.equal(messages.at(-1).silent,true);
+  const asked=messages.at(-1).turn;
+  msg({type:"answer",turn:asked,text:"Because."});
+  assert.equal(el.reply.textContent,"Because.");
+  assert.equal(el.phase.textContent,"Listening");
+  assert.equal(messages.some(m=>m.type==="speak"),false);
+  assert.equal(log.list()[0].entries.at(-1).note,"Shown, not spoken");
+  // The answer stays in place until someone speaks, then the finished turn moves up.
+  const past=()=>Array.from(el.past.options,b=>b.textContent);
+  rec.onresult({results:[]});
+  assert.equal(el.reply.textContent,"Because.");
+  assert.deepEqual(past(),[]);
+  rec.onresult({results:[Object.assign([{transcript:"And"}],{isFinal:false})]});
+  rec.onresult({results:[Object.assign([{transcript:"And then"}],{isFinal:false})]});
+  assert.deepEqual(past(),["Why us?","Because."]);
+  assert.equal(el.heard.textContent,"And then");
+  assert.equal(el.reply.textContent,"");
+  // Back to Frog during the call: the microphone closes and the next answer is read aloud.
+  const micTrack=tracks.at(-1);
+  el.speaker.value="frog";await el.speaker.onchange();
+  assert.equal(micTrack.stopped,true);
+  assert.equal(context.playing,false);
+  say("And then?");
+  assert.equal(messages.at(-1).silent,false);
+  msg({type:"answer",turn:asked+1,text:"Next step."});
+  assert.equal(messages.at(-1).type,"speak");
+  // One failed reply keeps the call going and says why. A second in a row stops it.
+  const heardAt=rec;
+  msg({type:"error",turn:asked+1,reason:"A different reply appeared."});
+  assert.equal(el.phase.textContent,"Listening");
+  assert.notEqual(rec,heardAt);
+  assert.match(past().at(-1),/different reply appeared.*listening again/);
+  // Words Chrome had not finalized when recognition restarted are kept.
+  rec.onresult({results:[Object.assign([{transcript:"Okay and"}],{isFinal:false})]});
+  rec.onend();timer();
+  rec.onresult({results:[Object.assign([{transcript:"who led it"}],{isFinal:true})]});
+  assert.equal(el.heard.textContent,"Okay and who led it");
+  // Constant noise cannot hold the question back forever.
+  const quiet=volume;volume=.05;
+  const sentBefore=messages.filter(m=>m.type==="question").length;
+  for(let i=0;i<140;i++){now+=80;if(i%30===0)msg({type:"pong"});runTick();}
+  volume=quiet;
+  assert.equal(messages.filter(m=>m.type==="question").length,sentBefore+1);
+  msg({type:"answer",turn:asked+2,text:"I did."});
+  assert.equal(messages.at(-1).type,"speak");
+  // Taking over in the middle of an answer stops it and opens the microphone.
+  el.speaker.value="me";await el.speaker.onchange();
+  assert.ok(messages.some(m=>m.type==="done" && m.turn===asked+2));
+  assert.equal(gate.gain.value,0);
+  assert.equal(el.phase.textContent,"Listening");
+  assert.deepEqual(mics,["usb","usb"]);
+  say("First failure");
+  msg({type:"error",turn:asked+3,reason:"No reply."});
+  assert.equal(el.phase.textContent,"Listening");
+  say("Second failure");
+  msg({type:"error",turn:asked+4,reason:"No reply."});
+  assert.equal(el.phase.textContent,"Paused");
+  el.toggle.onclick();
+  await new Promise(r=>setImmediate(r));
+  assert.equal(el.phase.textContent,"Listening");
+  // A changed conversation cannot be recovered.
+  say("Moved");
+  msg({type:"error",turn:1,reason:"ChatGPT conversation changed.",fatal:true});
+  assert.equal(el.phase.textContent,"Paused");
+  assert.match(el.status.textContent,/conversation changed/);
+  el.toggle.onclick();
+  await new Promise(r=>setImmediate(r));
+  el.toggle.onclick();
+  assert.ok(tracks.every(t=>t.stopped));
+  el.speaker.value="frog";await el.speaker.onchange();
+  for (const record of log.list()) log.remove(record.id);
+  media0.getUserMedia=openAny;media0.enumerateDevices=usual;
+  await deviceChanged();
+  tracks.length=contexts.length=captures.length=messages.length=0;
+  el.input.value="direct"; el.input.onchange();
+  assert.equal(el.pairing.hidden,false);
   assert.equal(el.toggle.disabled,true);
   el.input.value="share"; el.input.onchange();
   assert.equal(el.toggle.disabled,false);
@@ -262,13 +419,13 @@ test("controller directs captured playback to the cable, pauses speech input, re
   assert.equal(messages.at(-1).type,"speak");
   assert.equal(gate.gain.value,1);
   assert.equal(context.playing,true);
-  assert.match(el.status.textContent,/CABLE Input.*Headphones/);
+  assert.match(el.status.textContent,/in the meeting and your headphones/);
   const media=context.navigator.mediaDevices,originalList=media.enumerateDevices;
   media.enumerateDevices=async()=>[...await originalList()].slice(1);
   await deviceChanged();
   assert.equal(headphones,null);
   assert.equal(gate.gain.value,1);
-  assert.match(el.status.textContent,/Monitor disconnected/);
+  assert.match(el.status.textContent,/Headphones disconnected/);
   media.enumerateDevices=originalList;
   volume=.2;runTick();volume=0;now+=2500;runTick();
   assert.equal(gate.gain.value,0);
@@ -296,6 +453,9 @@ test("controller directs captured playback to the cable, pauses speech input, re
   assert.equal(messages.filter(m=>m.type==="question").length,1);
   now++;runTick();
   assert.equal(messages.at(-1).question,"Next");
+  assert.equal(el["send-now"].disabled,true);
+  el["send-now"].onclick();
+  assert.equal(messages.filter(m=>m.type==="question").length,2,"nothing is sent twice");
   if (!originalCaller) {
   el.finish.onclick();
   assert.equal(el.toggle.textContent,"Start next call");
